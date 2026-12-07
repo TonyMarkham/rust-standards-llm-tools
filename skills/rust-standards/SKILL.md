@@ -1,6 +1,6 @@
 ---
 name: rust-standards
-description: Comprehensive Rust coding guidelines. Use when writing, reviewing, or refactoring Rust code. Covers ownership, error handling, async patterns, concurrency, unsafe code, API design, memory optimization, performance, numeric safety, conversions, serde, pattern matching, macros, closures, observability, testing, and common anti-patterns.
+description: Rust coding standards. Use when writing, reviewing or refactoring Rust code.
 ---
 
 # Rust coding style
@@ -9,10 +9,13 @@ description: Comprehensive Rust coding guidelines. Use when writing, reviewing, 
 
 - One type per file. The file is named after the type, and holds the
   free functions and constants that exist only for that type.
-- Related types go in a module directory. Its `mod.rs` holds only the
-  module's docs, its `mod` declarations and its re-exports. The one
-  exception is `src/error/mod.rs`, which holds the error enum (see
-  *Errors*).
+- A type with items that exist only to serve it (its builder, its
+  `Result` alias) gets a module directory named after it. The type
+  lives in the directory's `mod.rs`, and each serving item in a file of
+  its own beside it. `src/error/` is one (see *Errors*), and so is every
+  parsed type (see *Parse, don't validate*).
+- Other related types go in a module directory whose `mod.rs` holds only
+  the module's docs, its `mod` declarations and its re-exports.
 - Modules are split by concern, and files stay small. `main.rs` stays
   thin: module declarations, re-exports, argument parsing, config
   loading and dispatch. When a module does more than its name promises,
@@ -188,16 +191,128 @@ description: Comprehensive Rust coding guidelines. Use when writing, reviewing, 
   time, use inline `const { }` blocks for compile-time checks, and
   const generics (`<const N: usize>`) to parameterise over values.
 
+## Parse, don't validate
+
+- Check input once, where it enters the program (arguments, environment,
+  config, files, network, FFI), by parsing it into a type that can only
+  hold valid values. Code past the boundary takes the parsed type and
+  never checks it again.
+- Never write a check that leaves the caller holding the raw value
+  (`fn is_valid(s: &str) -> bool`, `fn check(s: &str) -> Result<()>`).
+  Parse into a type instead.
+- Every parsed type is made by a builder, and the builder's `build()` is
+  the only code that validates it:
+  - `Type::builder()` returns a `TypeBuilder` with every field unset.
+  - Setters take raw values, store them unchecked and return `Self`. The
+    builder struct is `#[must_use]`.
+  - `build(self) -> WipResult<Type>` checks every invariant: each
+    required field is set, each field is valid, and the fields agree
+    with each other.
+  - The type gets a module directory named after it: the type in
+    `mod.rs`, the builder in `<type>_builder.rs` beside it. The type's
+    fields are private, and a child module can see its parent's private
+    items, so the builder is the only other code that can set them.
+- `FromStr`, `TryFrom` and `#[serde(try_from = "Raw")]` are thin
+  adapters. They only turn the input into the builder's raw parts, then
+  return what `build()` returns. Every rule about the values lives in
+  `build()`.
+- Once built, a value is trusted everywhere and never changes. Its
+  fields are private, and it has no other constructor, no setter, no
+  `DerefMut` and no `&mut` access to its fields. To change one, build a
+  new one.
+- Signatures demand the parsed type: take `Email`, `NonZeroU16` or
+  `NonEmpty<T>`, not `&str`, `u16` or `Vec<T>`. Strengthen the argument
+  rather than weaken the result: `fn first(v: &NonEmpty<T>) -> &T`, not
+  `fn first(v: &[T]) -> Option<&T>`.
+- Make invalid states unrepresentable: an enum, not flags and `Option`s
+  that can disagree; typestate for a state machine.
+- Prefer the standard library's parsed types where they fit: `NonZero*`,
+  `IpAddr`, `SocketAddr`, `Duration`, `PathBuf`.
+- Parse all of an input before acting on any of it, so a bad value late
+  in the input can't leave work half done.
+
+`src/port_range/mod.rs`:
+
+```rust
+mod port_range_builder;
+
+pub(crate) use crate::port_range::port_range_builder::PortRangeBuilder;
+
+/// An inclusive range of ports whose first port is not above its last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PortRange {
+    first: u16,
+    last: u16,
+}
+
+impl PortRange {
+    pub(crate) fn builder() -> PortRangeBuilder {
+        PortRangeBuilder::default()
+    }
+
+    pub(crate) const fn first(self) -> u16 {
+        self.first
+    }
+
+    pub(crate) const fn last(self) -> u16 {
+        self.last
+    }
+}
+```
+
+`src/port_range/port_range_builder.rs`:
+
+```rust
+use crate::{WipError, WipResult, port_range::PortRange};
+
+/// The unchecked parts of a [`PortRange`].
+#[must_use]
+#[derive(Debug, Default)]
+pub(crate) struct PortRangeBuilder {
+    first: Option<u16>,
+    last: Option<u16>,
+}
+
+impl PortRangeBuilder {
+    pub(crate) const fn first(mut self, port: u16) -> Self {
+        self.first = Some(port);
+        self
+    }
+
+    pub(crate) const fn last(mut self, port: u16) -> Self {
+        self.last = Some(port);
+        self
+    }
+
+    pub(crate) fn build(self) -> WipResult<PortRange> {
+        let first = self
+            .first
+            .ok_or_else(|| WipError::parse("port range has no first port".to_owned()))?;
+        let last = self
+            .last
+            .ok_or_else(|| WipError::parse("port range has no last port".to_owned()))?;
+        if first > last {
+            return Err(WipError::parse(format!(
+                "invalid port range {first}-{last}: first port is above the last"
+            )));
+        }
+        Ok(PortRange { first, last })
+    }
+}
+```
+
+Everything past the boundary takes `PortRange`, never two `u16`s.
+
 ## Types and API design
 
-- Wrap IDs and other look-alike values in newtypes (`UserId(u64)`), and
-  validate in the newtype's constructor.
-- Parse into validated types at the boundary, then trust them.
+- Wrap IDs and other look-alike values in newtypes (`UserId(u64)`), so
+  they can't be mixed up. Builders make them (see *Parse, don't
+  validate*).
 - Use enums for mutually exclusive states, and the typestate pattern to
   enforce a state machine at compile time.
 - `Option<T>` for a value that may be absent, `Result<T, E>` for an
   operation that can fail, `!` for a function that never returns.
-- No stringly typed APIs: use enums, newtypes or validated types.
+- No stringly typed APIs: use enums, newtypes or parsed types.
 - Use `PhantomData` to express a type relationship at no runtime cost,
   and `#[repr(transparent)]` for newtypes that cross an FFI boundary.
 - Implement `Deref`/`DerefMut` only for smart pointers and transparent
@@ -205,8 +320,6 @@ description: Comprehensive Rust coding guidelines. Use when writing, reviewing, 
 - `Display` is for users, `Debug` for diagnostics; never swap them.
   Numeric newtypes implement `LowerHex`, `UpperHex`, `Octal` and
   `Binary`.
-- Use a builder for complex construction, with `#[must_use]` on its
-  methods.
 - Mark types and functions `#[must_use]` when ignoring the result is
   likely a bug.
 - Use `#[non_exhaustive]` on public enums and structs that may grow.
@@ -214,7 +327,7 @@ description: Comprehensive Rust coding guidelines. Use when writing, reviewing, 
   `map_err`, see *Errors*). Accept `impl Into<T>` for flexible inputs
   and `impl AsRef<T>` / `impl AsMut<T>` when you only borrow.
 - Implement `TryFrom` for fallible conversions and `FromStr` for
-  parsing from a string.
+  parsing from a string. For a parsed type, both go through its builder.
 - Implement `Default` where a sensible default exists, and the standard
   traits (`Debug`, `Clone`, `PartialEq`, …) on public types.
 - Collection types implement `FromIterator`, `Extend`, and
@@ -285,7 +398,7 @@ description: Comprehensive Rust coding guidelines. Use when writing, reviewing, 
 - Choose enum tagging on purpose (external, internal, adjacent,
   untagged).
 - Customise one field with `with` / `serialize_with` /
-  `deserialize_with`; validate while deserialising with
+  `deserialize_with`; parse while deserialising with
   `#[serde(try_from = "Raw")]`.
 
 ## Naming

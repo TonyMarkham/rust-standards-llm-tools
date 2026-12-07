@@ -7,7 +7,7 @@ repositories.
 
 | Skill | What it gives a repository |
 | --- | --- |
-| `rust-standards` | Rust coding standards: files and modules, imports, visibility, ownership, errors, types and API design, traits, pattern matching, collections, macros, serde, naming, memory and performance, unsafe, async and concurrency, logging, docs, Cargo, tests, and a checklist to run before Rust work is called done. |
+| `rust-standards` | Rust coding standards: files and modules, imports, visibility, ownership, errors, parse don't validate, types and API design, traits, pattern matching, collections, macros, serde, naming, memory and performance, unsafe, async and concurrency, logging, docs, Cargo, tests, and a checklist to run before Rust work is called done. |
 
 Claude Code loads the skill when a request matches it, so it is used whenever
 Claude writes, reviews or refactors Rust code. You can also invoke it directly

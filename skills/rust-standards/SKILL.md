@@ -8,14 +8,39 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
 ## Files and modules
 
 - One type per file. The file is named after the type, and holds the
-  free functions and constants that exist only for that type.
+  free functions that exist only for that type. Constants go in the
+  constants module (see *Values*).
+- A type with nothing serving it may instead have a module directory
+  named after it, with the type in the directory's `mod.rs`
+  (`src/reserved/mod.rs`). Both are allowed; never flag either.
 - A type with items that exist only to serve it (its builder, its
   `Result` alias) gets a module directory named after it. The type
   lives in the directory's `mod.rs`, and each serving item in a file of
   its own beside it. `src/error/` is one (see *Errors*), and so is every
   parsed type (see *Parse, don't validate*).
 - Other related types go in a module directory whose `mod.rs` holds only
-  the module's docs, its `mod` declarations and its re-exports.
+  the module's docs, its `mod` declarations and its re-exports. Inside
+  it, a type with nothing serving it is a plain file or a subdirectory,
+  and a type with a builder is a subdirectory: `src/layout/` holds
+  `data_root.rs`, `state_root.rs`, `runtime_root.rs` and `path/`.
+- A type is named for what it is inside its own module: `layout/path/`
+  holds `Path`, and `ready/status.rs` holds `Status`. Where that name
+  would be unclear at the crate root, the module that re-exports it
+  renames it (`Path as LayoutPath`, `Status as ReadyStatus`). A name
+  that is already clear keeps it (`DataRoot`, `AcceptAck`).
+- A `mod.rs`, and the crate root, has up to three sections after its
+  `#![…]` attributes and `//!` docs, in this order: its `mod`
+  declarations; its re-exports (`pub use`, `pub(crate) use`); its `use`
+  imports and its items. A section with nothing in it is left out, and
+  this separator line goes between each section and the next:
+
+  ```rust
+  // -------------------------------------------------------------------------- //
+  ```
+
+- Helpers shared inside the crate go in `src/utils/`, declared
+  `pub(crate) mod utils;` in the crate root. Each helper has a file of
+  its own, and `utils/mod.rs` re-exports it with `pub(crate) use`.
 - Modules are split by concern, and files stay small. `main.rs` stays
   thin: module declarations, re-exports, argument parsing, config
   loading and dispatch. When a module does more than its name promises,
@@ -31,13 +56,18 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
   `use crate::{clock::Clocks, gpio::{Input, Pin}};`
 - Order: `crate::`, a blank line, workspace crates, a blank line, then
   `std` and the other external crates.
+- Re-exports are not imports: a `mod.rs` holds its `pub use` statement
+  and its `use crate::{…}` statement in separate sections (see *Files
+  and modules*).
 
 ## Visibility
 
 - Default to `pub(crate)`. Use `pub` only for a crate's real API.
 - Nothing is made public just so tests, validation or debugging can
   reach it.
-- Shape the public API with `pub use` re-exports.
+- Shape the public API with `pub use` re-exports. The crate root has
+  one `pub use crate::{…};` statement, and it is the crate's whole
+  public API.
 
 ## Ownership and borrowing
 
@@ -83,31 +113,29 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
   message, and records the caller's location. Code never builds a
   variant directly; it calls the constructor, so every error reports
   where it was raised.
-- The enum, each variant, each field and the `Result` alias have doc
-  comments, so library crates pass `#![deny(missing_docs)]`.
+- The enum, its variants, its constructors and the `Result` alias need
+  no doc comments: their names and the rules above say what they are
+  (see *Comments and docs*).
 
   `src/error/mod.rs`:
 
   ```rust
-  pub mod result;
+  pub(crate) mod result;
+
+  // -------------------------------------------------------------------------- //
 
   use error_location::ErrorLocation;
 
-  /// Every error this crate reports.
   #[derive(Debug, thiserror::Error)]
   pub enum Error {
-      /// Reading or writing a file or directory failed.
       #[error("[Io Error]: {message} {location}")]
       Io {
-          /// What failed, followed by the source error.
           message: String,
-          /// Where the error was raised.
           location: ErrorLocation,
       },
   }
 
   impl Error {
-      /// Builds [`Error::Io`], recording the caller's location.
       #[track_caller]
       pub(crate) fn io(message: String) -> Self {
           Self::Io {
@@ -121,16 +149,20 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
   `src/error/result.rs`:
 
   ```rust
-  /// The result of every fallible function in this crate.
   pub type Result<T> = std::result::Result<T, crate::error::Error>;
   ```
 
 - The crate root (`main.rs` or `lib.rs`) re-exports both, prefixed
-  with the crate's name in PascalCase, and the rest of the crate uses
-  those names. For a crate named `wip`, the root has
+  with the crate's own name in PascalCase, and the rest of the crate
+  uses those names. The crate's own name leaves out any prefix that
+  every crate in the workspace shares: `rst-core` gives `CoreError`
+  and `CoreResult`. For a crate named `wip`, the root's `pub use` has
 
   ```rust
-  pub use crate::error::{Error as WipError, result::Result as WipResult};
+  pub use crate::{
+      error::{Error as WipError, result::Result as WipResult},
+      // …the rest of the crate's public API
+  };
   ```
 
   and other modules import them with `use crate::{WipError, WipResult};`.
@@ -169,9 +201,17 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
 ## Values
 
 - No magic values. A number or string that carries meaning is a named
-  `SCREAMING_SNAKE` constant in the file of the type that owns it, a
-  config value, or a type. A bare literal is fine only when it carries
-  no hidden meaning (`0` as a start index).
+  `SCREAMING_SNAKE` constant, a config value, or a type. A bare literal
+  is fine only when it carries no hidden meaning (`0` as a start index).
+- Every constant goes in one module, `src/constants/mod.rs`, declared
+  `mod constants;` in the crate root, never in the file of the type
+  that uses it. The exception is a constant built from a type's own
+  private items, which stays with that type as a private associated
+  constant: a builder's rule constants point at its private functions
+  (see *Parse, don't validate*).
+- Constants are internal to the crate. One becomes public API only when
+  code outside the crate needs it, and then the crate root's `pub use`
+  re-exports it.
 - A value someone might change between runs (a rate, a period, a count,
   a port, a seed, a path) goes in a toml file the code reads, never in
   code. A fixed fact stays in code as a named constant, with a comment
@@ -202,16 +242,42 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
   Parse into a type instead.
 - Every parsed type is made by a builder, and the builder's `build()` is
   the only code that validates it:
-  - `Type::builder()` returns a `TypeBuilder` with every field unset.
+  - `Type::builder()` returns the type's builder, a struct named
+    `Builder` in `builder.rs`, with every field unset.
   - Setters take raw values, store them unchecked and return `Self`. The
     builder struct is `#[must_use]`.
   - `build(self) -> WipResult<Type>` checks every invariant: each
     required field is set, each field is valid, and the fields agree
     with each other.
+  - `build()` reads as a list of calls, one for each value it produces,
+    to private associated functions named `get_valid_<value>`. Each
+    takes the raw field (usually the `Option`), or the raw fields that
+    together make one value, and any checked value its checks depend
+    on, runs every check for that value and returns the checked value.
+    `build()` then assembles the type from the checked values. A
+    `get_valid_` function may hand part of its work to further private
+    helpers.
+  - When several values share the same checks, the checks are written
+    once, as a checker in `src/utils/`. The builder holds one rule
+    constant per value, a private associated constant, and `build()`
+    calls the checker on each:
+    `let app_name = Self::APP_NAME_RULE.check(self.app_name)?;`. The
+    functions a rule points at are private associated functions of the
+    builder too.
   - The type gets a module directory named after it: the type in
-    `mod.rs`, the builder in `<type>_builder.rs` beside it. The type's
+    `mod.rs`, the builder in `builder.rs` beside it. The type's
     fields are private, and a child module can see its parent's private
     items, so the builder is the only other code that can set them.
+  - The `builder` module and the builder's re-export are only as
+    visible as the path to the builder's name needs:
+    - A builder that is not part of the API stays private: the type's
+      `mod.rs` has `mod builder;` and a private `use` of `Builder`.
+    - A builder that is part of the API is renamed `<Type>Builder`
+      once, where it gets its public name. That is usually the type's
+      own `mod.rs` (`mod builder;` and
+      `pub use …::Builder as AcceptAckBuilder;`). When a module further
+      up names it instead, `builder` is made `pub(crate) mod` or
+      `pub mod`, just enough for that module to reach it.
 - `FromStr`, `TryFrom` and `#[serde(try_from = "Raw")]` are thin
   adapters. They only turn the input into the builder's raw parts, then
   return what `build()` returns. Every rule about the values lives in
@@ -234,9 +300,11 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
 `src/port_range/mod.rs`:
 
 ```rust
-mod port_range_builder;
+mod builder;
 
-pub(crate) use crate::port_range::port_range_builder::PortRangeBuilder;
+// -------------------------------------------------------------------------- //
+
+use crate::port_range::builder::Builder;
 
 /// An inclusive range of ports whose first port is not above its last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,8 +314,8 @@ pub(crate) struct PortRange {
 }
 
 impl PortRange {
-    pub(crate) fn builder() -> PortRangeBuilder {
-        PortRangeBuilder::default()
+    pub(crate) fn builder() -> Builder {
+        Builder::default()
     }
 
     pub(crate) const fn first(self) -> u16 {
@@ -260,20 +328,19 @@ impl PortRange {
 }
 ```
 
-`src/port_range/port_range_builder.rs`:
+`src/port_range/builder.rs`:
 
 ```rust
 use crate::{WipError, WipResult, port_range::PortRange};
 
-/// The unchecked parts of a [`PortRange`].
 #[must_use]
 #[derive(Debug, Default)]
-pub(crate) struct PortRangeBuilder {
+pub(crate) struct Builder {
     first: Option<u16>,
     last: Option<u16>,
 }
 
-impl PortRangeBuilder {
+impl Builder {
     pub(crate) const fn first(mut self, port: u16) -> Self {
         self.first = Some(port);
         self
@@ -285,18 +352,25 @@ impl PortRangeBuilder {
     }
 
     pub(crate) fn build(self) -> WipResult<PortRange> {
-        let first = self
-            .first
-            .ok_or_else(|| WipError::parse("port range has no first port".to_owned()))?;
-        let last = self
-            .last
-            .ok_or_else(|| WipError::parse("port range has no last port".to_owned()))?;
+        let first = Self::get_valid_first(self.first)?;
+        let last = Self::get_valid_last(self.last, first)?;
+
+        Ok(PortRange { first, last })
+    }
+
+    fn get_valid_first(first: Option<u16>) -> WipResult<u16> {
+        first.ok_or_else(|| WipError::parse("port range has no first port".to_owned()))
+    }
+
+    fn get_valid_last(last: Option<u16>, first: u16) -> WipResult<u16> {
+        let last = last.ok_or_else(|| WipError::parse("port range has no last port".to_owned()))?;
         if first > last {
             return Err(WipError::parse(format!(
                 "invalid port range {first}-{last}: first port is above the last"
             )));
         }
-        Ok(PortRange { first, last })
+
+        Ok(last)
     }
 }
 ```
@@ -411,7 +485,8 @@ Everything past the boundary takes `PortRange`, never two `u16`s.
 - Conversion prefixes: `as_` is free, `to_` is expensive, `into_`
   consumes.
 - No `get_` prefix on simple getters. `is_`, `has_`, `can_`, `should_`
-  for booleans.
+  for booleans. A builder's `get_valid_<value>` functions are not
+  getters (see *Parse, don't validate*).
 - Iterator methods are `iter()`, `iter_mut()` and `into_iter()`, and
   iterator types are named after the method that makes them.
 - Acronyms are words: `HttpServer`, not `HTTPServer`.
@@ -500,15 +575,19 @@ Everything past the boundary takes `PortRange`, never two `u16`s.
 - A comment states the invariant, a rule the reader can check by hand,
   or the reason behind a choice that isn't obvious. It never repeats
   what the code already says.
-- Every public item has a doc comment (`#![deny(missing_docs)]` in
-  library crates). Module docs use `//!`.
+- A doc comment is written where it tells the reader something the
+  name and signature don't: a unit, where a value comes from, what a
+  wire value means, or the rule a value keeps, with accepted and
+  refused examples. One that only restates the name is left out, so
+  crates don't use `#![deny(missing_docs)]`. Module docs use `//!`,
+  under the same test.
 - A fact taken from a datasheet, manual or specification cites the
   section it comes from.
 - Doc examples compile. Examples that need hardware are marked
   `no_run`.
-- Doc sections: `# Examples` with runnable code, `# Errors` for
-  fallible functions, `# Panics` where a function can panic,
-  `# Safety` for `unsafe fn`.
+- Sections, where a doc comment is written: `# Examples` with runnable
+  code, `# Errors` for fallible functions, `# Panics` where a function
+  can panic. `# Safety` on every `unsafe fn` (see *Unsafe*).
 - Examples use `?`, not `.unwrap()`, and hide their setup lines with
   `# `.
 - Link related items with intra-doc links.

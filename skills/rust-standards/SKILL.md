@@ -102,17 +102,30 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
 
 - The enum lives in `src/error/mod.rs`, and the crate's `Result<T>`
   alias in `src/error/result.rs`. Nothing else goes in `src/error/`.
-- Every variant has exactly two fields, `message: String` and
+- Every variant has the fields `message: String` and
   `location: ErrorLocation`, and the Display format
   `"[<Variant> Error]: {message} {location}"`, so `Io` prints
   `[Io Error]: ...`. Name each variant after the kind of failure it
   reports. Never add `#[from]` or `#[source]` fields: the source error
   goes into the message instead.
+- A variant has further fields only for facts that a caller acts on: a
+  `std::io::ErrorKind`, a raw OS error code, an exit code, or a small
+  enum of the crate's own. Most variants have none. An extra field is a
+  typed value, never a string that callers have to parse, and never the
+  source error itself. It is not added to the Display format: anything
+  a person should read goes in the message.
+- Where a caller needs an extra field, the enum gives it through a
+  method, so callers don't have to destructure variants.
+- Callers decide from the variant or its typed fields, never from the
+  message text. They never infer from a variant a fact that it doesn't
+  settle, as when it covers more than one case: that fact becomes a
+  field. Never add a second error type, or return another crate's
+  error, only to carry such a fact.
 - Each variant has one constructor, named after the variant in
-  snake_case, that is `#[track_caller]` and `pub(crate)`, takes the
-  message, and records the caller's location. Code never builds a
-  variant directly; it calls the constructor, so every error reports
-  where it was raised.
+  snake_case, that is `#[track_caller]` and `pub(crate)`, takes any
+  extra fields first and the message last, and records the caller's
+  location. Code never builds a variant directly; it calls the
+  constructor, so every error reports where it was raised.
 - The enum, its variants, its constructors and the `Result` alias need
   no doc comments: their names and the rules above say what they are
   (see *Comments and docs*).
@@ -137,7 +150,7 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
 
   impl Error {
       #[track_caller]
-      pub(crate) fn io(message: String) -> Self {
+      pub(crate) const fn io(message: String) -> Self {
           Self::Io {
               message,
               location: ErrorLocation::from(std::panic::Location::caller()),
@@ -175,6 +188,62 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
   ```rust
   let dir = env::current_dir()
       .map_err(|e| WipError::io(format!("failed to read the current directory: {e}")))?;
+  ```
+
+  An extra field that comes from the source error is read from it in
+  the same call. Here callers act on the kind of I/O failure, so `Io`
+  carries it:
+
+  ```rust
+  use error_location::ErrorLocation;
+  use std::io::ErrorKind;
+
+  #[derive(Debug, thiserror::Error)]
+  pub enum Error {
+      #[error("[Io Error]: {message} {location}")]
+      Io {
+          message: String,
+          location: ErrorLocation,
+          kind: ErrorKind,
+      },
+      #[error("[Parse Error]: {message} {location}")]
+      Parse {
+          message: String,
+          location: ErrorLocation,
+      },
+  }
+
+  impl Error {
+      #[track_caller]
+      pub(crate) const fn io(kind: ErrorKind, message: String) -> Self {
+          Self::Io {
+              message,
+              location: ErrorLocation::from(std::panic::Location::caller()),
+              kind,
+          }
+      }
+
+      #[track_caller]
+      pub(crate) const fn parse(message: String) -> Self {
+          Self::Parse {
+              message,
+              location: ErrorLocation::from(std::panic::Location::caller()),
+          }
+      }
+
+      /// The system's kind of failure, for an error that came from one.
+      pub const fn kind(&self) -> Option<ErrorKind> {
+          match self {
+              Self::Io { kind, .. } => Some(*kind),
+              Self::Parse { .. } => None,
+          }
+      }
+  }
+  ```
+
+  ```rust
+  let file = File::open(path)
+      .map_err(|e| WipError::io(e.kind(), format!("failed to open {}: {e}", path.display())))?;
   ```
 
   Helpers never take a hand-written "context" string: the location is
@@ -227,9 +296,18 @@ description: Rust coding standards. Use when writing, reviewing or refactoring R
 - Bound values with `clamp` and saturating arithmetic.
 - Use the `NonZero*` types where zero is not allowed.
 - Use `const` for an inlined value and `static` for one instance with
-  an address. Make functions `const fn` where they can run at compile
-  time, use inline `const { }` blocks for compile-time checks, and
+  an address. Use inline `const { }` blocks for compile-time checks, and
   const generics (`<const N: usize>`) to parameterise over values.
+- Every function that can be `const fn` is one, even if nothing calls it
+  in a const context yet: a function that isn't const stops every future
+  caller from being const as well. The workspace lints warn on
+  `clippy::missing_const_for_fn`, which finds them. Run clippy again
+  after a fix, because making one function const can let its callers be
+  const too.
+- A function stops being const only when its body comes to need
+  something that can't run in a const context, such as `format!`, file
+  I/O or a trait method call. For a function in a crate's public API,
+  that is a breaking change.
 
 ## Parse, don't validate
 
@@ -609,7 +687,8 @@ Everything past the boundary takes `PortRange`, never two `u16`s.
 - Cargo features are strictly additive.
 - `build.rs` stays minimal, deterministic and idempotent.
 - Lints, set at the workspace level: deny `clippy::correctness`; warn
-  on `clippy::suspicious`, `style`, `complexity` and `perf`; enable
+  on `clippy::suspicious`, `style`, `complexity` and `perf`, and on
+  `clippy::missing_const_for_fn` (see *Values*); enable other
   `clippy::pedantic` and `clippy::nursery` lints selectively;
   `clippy::cargo` for published crates; `unexpected_cfgs` with the
   known cfgs declared.
